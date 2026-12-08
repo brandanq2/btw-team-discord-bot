@@ -297,14 +297,16 @@ async def create(interaction: discord.Interaction, title: str, when: str,
         if pick.user.id != interaction.user.id:
             return
         s = new_session(picker.values)
+        await pick.response.edit_message(content=f"✅ Posted **{title}** (session #{s['id']}).", view=None)
+        # Post as an interaction follow-up, not channel.send: it works even where the bot itself
+        # can't see the channel (private channels, or a bot invited without channel access).
         try:
-            msg = await pick.channel.send(embed=render_embed(s), view=signup_view(s))
+            msg = await pick.followup.send(embed=render_embed(s), view=signup_view(s), wait=True)
         except discord.HTTPException as err:
             db.cancel(s["id"])
-            await pick.response.edit_message(content=f"Couldn't post here: {err}", view=None)
+            await pick.edit_original_response(content=f"Couldn't post here: {err}")
             return
         db.set_message(s["id"], msg.id)
-        await pick.response.edit_message(content=f"✅ Posted **{title}** (session #{s['id']}).", view=None)
 
     picker.callback = picked
     view = discord.ui.View(timeout=600)
