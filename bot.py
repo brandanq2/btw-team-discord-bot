@@ -215,9 +215,12 @@ class MPlusBot(discord.Client):
                 guild = discord.Object(id=gid)
                 self.tree.copy_global_to(guild=guild)
                 try:
-                    await self.tree.sync(guild=guild)
-                except discord.HTTPException as err:  # bot not in that server (yet), etc.
-                    print(f"Couldn't register commands in server {gid}: {err}")
+                    synced = await self.tree.sync(guild=guild)
+                    print(f"Registered {len(synced)} command(s) in server {gid}")
+                except discord.HTTPException as err:
+                    hint = (" (is the bot in that server, invited with the applications.commands scope,"
+                            " and is this a server ID?)" if err.code == 50001 else "")
+                    print(f"Couldn't register commands in server {gid}: {err}{hint}")
         else:
             await self.tree.sync()
         reminder_loop.start()
