@@ -17,9 +17,8 @@ The PNGs in `emojis/` are uploaded automatically the first time the bot starts, 
 - **Tanks:** Guardian Druid, Blood DK
 - **Healer:** Resto Shaman
 - **DPS:** Arms Warrior, Sub Rogue, Ret Paladin, Havoc DH, Frost DK, Elemental Shaman
-- **Off-meta Tank / Healer / DPS:** any spec without its own eagle. They can sign up, but they go on a separate "behind bars" list and **never fill a group slot**. Only the 9 specs above count toward the 1 tank / 1 healer / 3 DPS spots. The reminder pings them as standby.
 
-The emo-despair eagle is on the Withdraw button. To add a spec, drop a 128×128 PNG into `emojis/` and add a line to `SPECS` in `bot.py`.
+Only these 9 specs can sign up. The emo-despair eagle is on the Withdraw button. To add a spec, drop a 128×128 PNG into `emojis/` and add a line to `SPECS` in `bot.py`.
 
 ## Setup (about 10 minutes)
 1. **Create the app:** go to https://discord.com/developers/applications → *New Application* → name it.

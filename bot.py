@@ -43,10 +43,6 @@ SPECS = {
     "havoc_dh": ("Havoc Demon Hunter", "dps", "havoc_dh"),
     "frost_dk": ("Frost Death Knight", "dps", "frost_dk"),
     "ele_shaman": ("Elemental Shaman", "dps", "ele_shaman"),
-    # Off-meta: anything without its own eagle. Allowed to sign up, but never fills a group slot.
-    "off_tank": ("Off-meta Tank", "tank", "off_meta"),
-    "off_healer": ("Off-meta Healer", "healer", "off_meta"),
-    "off_dps": ("Off-meta DPS", "dps", "off_meta"),
 }
 EMOJI_DIR = Path(__file__).parent / "emojis"
 ICONS: dict[str, discord.Emoji] = {}  # filled at startup from the bot's application emojis
