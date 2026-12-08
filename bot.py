@@ -120,6 +120,31 @@ def build_groups(rows):
     return groups, by_role
 
 
+def full_groups(session) -> list[dict]:
+    """Groups (in order) that have all 5 slots filled."""
+    groups, _ = build_groups(db.signups(session["id"]))
+    return [g for g in groups if g["tank"] and g["healer"] and all(g["dps"])]
+
+
+async def announce_full_groups(interaction: discord.Interaction, session):
+    """Tag a group's players the moment it fills. Each group is announced once; if one
+    breaks up (someone withdraws) and refills, it's announced again."""
+    full = full_groups(session)
+    already = session["full_announced"]
+    if len(full) != already:
+        db.set_full_announced(session["id"], len(full))
+    for n, g in enumerate(full[already:], start=already + 1):
+        members = [(g["tank"], "tank"), (g["healer"], "healer"), *[(d, "dps") for d in g["dps"]]]
+        roster = " ".join(f"{spec_icon(m[1], role)} <@{m[0]}>" for m, role in members)
+        label = "a full team" if n == 1 else f"a full Group {n}"
+        try:
+            await interaction.followup.send(
+                f"✅ **{session['title']}** has {label}! {roster}\nStarts <t:{session['start_ts']}:F> "
+                f"(<t:{session['start_ts']}:R>).")
+        except discord.HTTPException as err:
+            print(f"Full-team announcement for session {session['id']} failed: {err}")
+
+
 def render_embed(session) -> discord.Embed:
     rows = db.signups(session["id"])
     groups, by_role = build_groups(rows)
@@ -334,6 +359,8 @@ class MPlusBot(discord.Client):
                 return
         # re-sending the view resets the dropdown so the next person sees the placeholder
         await interaction.response.edit_message(embed=render_embed(session), view=signup_view(session))
+        if action in ("spec", "tentative", "withdraw"):
+            await announce_full_groups(interaction, session)
 
 
 bot = MPlusBot()

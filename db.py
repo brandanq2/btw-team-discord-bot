@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     key_level   TEXT,
     notes       TEXT,
     allowed_specs TEXT,
+    full_announced INTEGER NOT NULL DEFAULT 0,
     reminded    INTEGER NOT NULL DEFAULT 0,
     cancelled   INTEGER NOT NULL DEFAULT 0
 );
@@ -56,6 +57,8 @@ class DB:
             cols = {r["name"] for r in c.execute("PRAGMA table_info(sessions)")}
             if "allowed_specs" not in cols:
                 c.execute("ALTER TABLE sessions ADD COLUMN allowed_specs TEXT")
+            if "full_announced" not in cols:
+                c.execute("ALTER TABLE sessions ADD COLUMN full_announced INTEGER NOT NULL DEFAULT 0")
 
     @contextmanager
     def _conn(self):
@@ -109,6 +112,10 @@ class DB:
                 " AND start_ts <= ? AND start_ts > ?",
                 (now + window_seconds, now - 600),
             ).fetchall()
+
+    def set_full_announced(self, session_id, n):
+        with self._conn() as c:
+            c.execute("UPDATE sessions SET full_announced = ? WHERE id = ?", (n, session_id))
 
     def mark_reminded(self, session_id):
         with self._conn() as c:
