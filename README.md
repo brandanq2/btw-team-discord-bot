@@ -37,6 +37,13 @@ Only these 9 specs can sign up. The emo-despair eagle is on the Withdraw button.
 
 Set `GUILD_ID` so commands appear right away. Without it, global commands can take up to an hour to show up the first time.
 
+## Adding the bot to another server
+1. In the Developer Portal → your app → **OAuth2 → URL Generator**, select scopes `bot` + `applications.commands` and permissions View Channels, Send Messages, Embed Links, Read Message History. Open the link and pick the new server. You need **Manage Server** there.
+2. Add the new server's ID to `GUILD_ID`, comma-separated (e.g. `111111111111,222222222222`), and redeploy. Or clear `GUILD_ID` to make the commands work in every server. That can take a while to show up the first time.
+3. For private channels, give the bot's role access to the channel.
+
+Each server's sessions are kept separate. The eagle icons work in every server automatically.
+
 ## Hosting on Railway
 The repo already includes `railway.json` (start command and auto-restart) and `.python-version`.
 

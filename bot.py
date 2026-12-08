@@ -23,7 +23,8 @@ from db import DB
 
 load_dotenv()
 TOKEN = os.environ["DISCORD_TOKEN"]
-GUILD_ID = os.getenv("GUILD_ID")  # optional: makes slash commands appear instantly in one server
+# optional: server ID(s), comma-separated, where slash commands appear instantly. Empty = every server.
+GUILD_IDS = [int(g) for g in os.getenv("GUILD_ID", "").replace(" ", "").split(",") if g]
 DEFAULT_TZ = os.getenv("DEFAULT_TZ", "America/New_York")
 REMINDER_MINUTES = int(os.getenv("REMINDER_MINUTES", "15"))
 DB_PATH = os.getenv("DB_PATH", "mplus.db")
@@ -209,10 +210,14 @@ class MPlusBot(discord.Client):
     async def setup_hook(self):
         await sync_icons(self)
         self.tree.add_command(mplus)
-        if GUILD_ID:
-            guild = discord.Object(id=int(GUILD_ID))
-            self.tree.copy_global_to(guild=guild)
-            await self.tree.sync(guild=guild)
+        if GUILD_IDS:
+            for gid in GUILD_IDS:
+                guild = discord.Object(id=gid)
+                self.tree.copy_global_to(guild=guild)
+                try:
+                    await self.tree.sync(guild=guild)
+                except discord.HTTPException as err:  # bot not in that server (yet), etc.
+                    print(f"Couldn't register commands in server {gid}: {err}")
         else:
             await self.tree.sync()
         reminder_loop.start()
