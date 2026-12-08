@@ -1,7 +1,7 @@
 """Mythic+ session signup bot.
 
 Slash commands:
-  /mplus create  - post a signup for a play session
+  /mplus create  - post a signup for a play session (limit_specs: True lets you pick which specs may join)
   /mplus list    - show upcoming sessions
   /mplus cancel  - cancel a session (creator or Manage Events)
 
@@ -86,6 +86,14 @@ def parse_when(when: str, tz_name: str) -> datetime:
     )
 
 
+def allowed_specs(session) -> list[str]:
+    """Spec keys this session accepts, in dropdown order."""
+    if not session["allowed_specs"]:
+        return list(SPECS)
+    chosen = set(session["allowed_specs"].split(","))
+    return [k for k in SPECS if k in chosen]
+
+
 def is_meta(spec: str | None) -> bool:
     """A spec counts toward a group only if it has its own eagle icon."""
     return spec in SPECS and SPECS[spec][2] != "off_meta"
@@ -121,6 +129,9 @@ def render_embed(session) -> discord.Embed:
         desc.append(f"🔑 Keys: **{session['key_level']}**")
     if session["notes"]:
         desc.append(f"📝 {session['notes']}")
+    if session["allowed_specs"]:
+        desc.append("🎯 Open to: " + ", ".join(
+            f"{icon(SPECS[k][2])} {SPECS[k][0]}".strip() for k in allowed_specs(session)))
     e = discord.Embed(title=title, description="\n".join(desc), color=color)
 
     def slot(member, role):
@@ -151,13 +162,18 @@ def render_embed(session) -> discord.Embed:
     return e
 
 
-def signup_view(session_id: int) -> discord.ui.View:
-    v = discord.ui.View(timeout=None)
-    options = [
-        discord.SelectOption(label=label, value=key, description=role.capitalize(),
-                             emoji=ICONS.get(icon_name) or ROLE_EMOJI[role])
-        for key, (label, role, icon_name) in SPECS.items()
+def spec_options(keys) -> list[discord.SelectOption]:
+    return [
+        discord.SelectOption(label=SPECS[k][0], value=k, description=SPECS[k][1].capitalize(),
+                             emoji=ICONS.get(SPECS[k][2]) or ROLE_EMOJI[SPECS[k][1]])
+        for k in keys
     ]
+
+
+def signup_view(session) -> discord.ui.View:
+    session_id = session["id"]
+    v = discord.ui.View(timeout=None)
+    options = spec_options(allowed_specs(session))
     v.add_item(discord.ui.Select(
         placeholder="Sign up: pick your spec", options=options,
         custom_id=f"{PREFIX}:spec:{session_id}", row=0,
@@ -220,11 +236,14 @@ class MPlusBot(discord.Client):
             db.withdraw(session["id"], interaction.user.id)
         elif action == "spec":
             spec = interaction.data["values"][0]
+            if spec not in allowed_specs(session):
+                await interaction.response.send_message("That spec isn't open for this session.", ephemeral=True)
+                return
             db.signup(session["id"], interaction.user.id, SPECS[spec][1], spec)
         elif action == "tentative":
             db.signup(session["id"], interaction.user.id, action)
         # re-sending the view resets the dropdown so the next person sees the placeholder
-        await interaction.response.edit_message(embed=render_embed(session), view=signup_view(session["id"]))
+        await interaction.response.edit_message(embed=render_embed(session), view=signup_view(session))
 
 
 bot = MPlusBot()
@@ -244,10 +263,12 @@ async def tz_autocomplete(_: discord.Interaction, current: str):
     keys="Key range, e.g. '+10 to +12'",
     notes="Anything else (vault farming, specific dungeons...)",
     timezone=f"Timezone of the time you typed (default {DEFAULT_TZ})",
+    limit_specs="Pick which specs may sign up (you'll get a checklist before it posts)",
 )
 @app_commands.autocomplete(timezone=tz_autocomplete)
 async def create(interaction: discord.Interaction, title: str, when: str,
-                 keys: str | None = None, notes: str | None = None, timezone: str | None = None):
+                 keys: str | None = None, notes: str | None = None, timezone: str | None = None,
+                 limit_specs: bool = False):
     try:
         dt = parse_when(when, timezone or DEFAULT_TZ)
     except ZoneInfoNotFoundError:
@@ -257,11 +278,39 @@ async def create(interaction: discord.Interaction, title: str, when: str,
         await interaction.response.send_message(str(err), ephemeral=True)
         return
 
-    sid = db.create_session(interaction.guild_id, interaction.channel_id, interaction.user.id,
-                            title, int(dt.timestamp()), keys, notes)
-    await interaction.response.send_message(embed=render_embed(db.get_session(sid)), view=signup_view(sid))
-    msg = await interaction.original_response()
-    db.set_message(sid, msg.id)
+    def new_session(specs=None):
+        sid = db.create_session(interaction.guild_id, interaction.channel_id, interaction.user.id,
+                                title, int(dt.timestamp()), keys, notes, specs)
+        return db.get_session(sid)
+
+    if not limit_specs:
+        s = new_session()
+        await interaction.response.send_message(embed=render_embed(s), view=signup_view(s))
+        db.set_message(s["id"], (await interaction.original_response()).id)
+        return
+
+    # Ask the organizer (privately) which specs may join, then post the signup publicly.
+    picker = discord.ui.Select(placeholder="Specs allowed to sign up", options=spec_options(SPECS),
+                               min_values=1, max_values=len(SPECS))
+
+    async def picked(pick: discord.Interaction):
+        if pick.user.id != interaction.user.id:
+            return
+        s = new_session(picker.values)
+        try:
+            msg = await pick.channel.send(embed=render_embed(s), view=signup_view(s))
+        except discord.HTTPException as err:
+            db.cancel(s["id"])
+            await pick.response.edit_message(content=f"Couldn't post here: {err}", view=None)
+            return
+        db.set_message(s["id"], msg.id)
+        await pick.response.edit_message(content=f"✅ Posted **{title}** (session #{s['id']}).", view=None)
+
+    picker.callback = picked
+    view = discord.ui.View(timeout=600)
+    view.add_item(picker)
+    await interaction.response.send_message(
+        f"Which specs can sign up for **{title}**? Pick one or more.", view=view, ephemeral=True)
 
 
 @mplus.command(name="list", description="Show upcoming M+ sessions")

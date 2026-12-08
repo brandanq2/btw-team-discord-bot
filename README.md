@@ -5,7 +5,7 @@ A Discord bot for organizing Mythic+ play sessions. Post a session, players pick
 ## Commands
 | Command | What it does |
 |---|---|
-| `/mplus create title when [keys] [notes] [timezone]` | Posts a signup with a spec dropdown plus Tentative / Withdraw buttons |
+| `/mplus create title when [keys] [notes] [timezone] [limit_specs]` | Posts a signup with a spec dropdown plus Tentative / Withdraw buttons. With `limit_specs: True`, you first get a private checklist to choose which specs may sign up |
 | `/mplus list` | Upcoming sessions with links (only you see it) |
 | `/mplus cancel session_id` | Cancels and pings signups (creator or anyone with Manage Events) |
 

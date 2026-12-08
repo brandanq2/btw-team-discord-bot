@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     start_ts    INTEGER NOT NULL,
     key_level   TEXT,
     notes       TEXT,
+    allowed_specs TEXT,
     reminded    INTEGER NOT NULL DEFAULT 0,
     cancelled   INTEGER NOT NULL DEFAULT 0
 );
@@ -40,6 +41,9 @@ class DB:
             cols = {r["name"] for r in c.execute("PRAGMA table_info(signups)")}
             if "spec" not in cols:  # upgrade databases made before specs existed
                 c.execute("ALTER TABLE signups ADD COLUMN spec TEXT")
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(sessions)")}
+            if "allowed_specs" not in cols:
+                c.execute("ALTER TABLE sessions ADD COLUMN allowed_specs TEXT")
 
     @contextmanager
     def _conn(self):
@@ -53,12 +57,15 @@ class DB:
             conn.close()
 
     # ---- sessions -------------------------------------------------------
-    def create_session(self, guild_id, channel_id, creator_id, title, start_ts, key_level, notes) -> int:
+    def create_session(self, guild_id, channel_id, creator_id, title, start_ts, key_level, notes,
+                       allowed_specs=None) -> int:
+        """allowed_specs: list of spec keys, or None for every spec."""
         with self._conn() as c:
             cur = c.execute(
-                "INSERT INTO sessions (guild_id, channel_id, creator_id, title, start_ts, key_level, notes)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (guild_id, channel_id, creator_id, title, start_ts, key_level, notes),
+                "INSERT INTO sessions (guild_id, channel_id, creator_id, title, start_ts, key_level, notes,"
+                " allowed_specs) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (guild_id, channel_id, creator_id, title, start_ts, key_level, notes,
+                 ",".join(allowed_specs) if allowed_specs else None),
             )
             return cur.lastrowid
 
