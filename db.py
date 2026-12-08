@@ -1,4 +1,5 @@
 """SQLite storage for M+ sessions and signups."""
+import os
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -33,6 +34,7 @@ CREATE TABLE IF NOT EXISTS signups (
 class DB:
     def __init__(self, path: str):
         self.path = path
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         with self._conn() as c:
             c.executescript(SCHEMA)
             cols = {r["name"] for r in c.execute("PRAGMA table_info(signups)")}

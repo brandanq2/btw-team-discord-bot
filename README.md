@@ -38,5 +38,21 @@ The emo-despair eagle is on the Withdraw button. To add a spec, drop a 128×128 
 
 Set `GUILD_ID` so commands appear right away. Without it, global commands can take up to an hour to show up the first time.
 
-## Hosting
+## Hosting on Railway
+The repo already includes `railway.json` (start command and auto-restart) and `.python-version`.
+
+1. **Create the project:** at https://railway.com, click **New Project → Deploy from GitHub repo** and pick `btw-team-discord-bot`. Authorize Railway on GitHub if it asks. The first deploy will crash because there's no token yet. That's expected.
+2. **Add a volume, so signups survive redeploys:** right-click the service (or use **Ctrl/Cmd+K → "Volume"**), choose **Add Volume** and set the mount path to `/data`.
+3. **Set variables:** in the service's **Variables** tab, add:
+   | Name | Value |
+   |---|---|
+   | `DISCORD_TOKEN` | your bot token |
+   | `GUILD_ID` | your server ID |
+   | `DEFAULT_TZ` | e.g. `America/New_York` |
+   | `DB_PATH` | `/data/mplus.db` |
+4. **Deploy:** saving the variables redeploys the bot. In **Deployments → View logs**, look for `Logged in as ...`.
+
+It doesn't need a public domain or port, since the bot connects out to Discord. Every push to `main` redeploys it automatically. Railway's Hobby plan ($5/month, includes $5 of usage) easily covers a small bot like this.
+
+## Other hosting
 The bot only works while `python bot.py` is running. To keep it up 24/7, use any always-on machine: a Raspberry Pi, a cheap VPS (e.g., a $5 droplet), or a host like Railway or fly.io. Data lives in `mplus.db` (SQLite), so keep that file between restarts. Buttons keep working after restarts.
