@@ -60,10 +60,12 @@ PREFIX = "mplus"  # custom_id format: mplus:<action>:<session_id>
 
 
 # ---------------------------------------------------------------- helpers
-def parse_when(when: str, tz_name: str) -> datetime:
-    """Accepts 'YYYY-MM-DD HH:MM', 'MM/DD HH:MM', or just 'HH:MM' (next occurrence). 12h like '8:30pm' ok."""
+def parse_when(when: str, tz_name: str, base_ts: int | None = None) -> datetime:
+    """Accepts 'YYYY-MM-DD HH:MM', 'MM/DD HH:MM', or just 'HH:MM'. 12h like '8:30pm' ok.
+    A time on its own is the next occurrence, or with base_ts, that time on the session's day."""
     tz = ZoneInfo(tz_name)
     now = datetime.now(tz)
+    base = datetime.fromtimestamp(base_ts, tz) if base_ts and base_ts > now.timestamp() else now
     text = when.strip().lower().replace(" am", "am").replace(" pm", "pm")
     time_fmts = ["%H:%M", "%I:%M%p", "%I%p"]
     for tf in time_fmts:
@@ -73,7 +75,7 @@ def parse_when(when: str, tz_name: str) -> datetime:
             except ValueError:
                 continue
             if has_year is None:  # time only -> today or tomorrow
-                dt = now.replace(hour=parsed.hour, minute=parsed.minute, second=0, microsecond=0)
+                dt = base.replace(hour=parsed.hour, minute=parsed.minute, second=0, microsecond=0)
                 if dt <= now:
                     dt += timedelta(days=1)
                 return dt
@@ -158,6 +160,15 @@ def render_embed(session) -> discord.Embed:
             value=", ".join(f"<@{u}>" for u, _ in by_role["tentative"]),
             inline=False,
         )
+    proposals = db.proposals(session["id"])
+    if proposals:
+        e.add_field(
+            name="🕒 Proposed times · vote below",
+            value="\n".join(
+                f"<t:{p['start_ts']}:f> (<t:{p['start_ts']}:R>) · {p['votes']} vote{'s' if p['votes'] != 1 else ''}"
+                f" · by <@{p['user_id']}>" for p in proposals[:10]),
+            inline=False,
+        )
     counts = " · ".join(f"{ROLE_EMOJI[r]} {len(by_role[r])}" for r in ("tank", "healer", "dps"))
     e.set_footer(text=f"Session #{session['id']} · {counts} · groups filled in signup order")
     return e
@@ -184,7 +195,55 @@ def signup_view(session) -> discord.ui.View:
     v.add_item(discord.ui.Button(label="Withdraw", style=discord.ButtonStyle.secondary,
                                  emoji=ICONS.get("emo_despair") or "✖️",
                                  custom_id=f"{PREFIX}:withdraw:{session_id}", row=1))
+    v.add_item(discord.ui.Button(label="Propose time", style=discord.ButtonStyle.secondary, emoji="🕒",
+                                 custom_id=f"{PREFIX}:propose:{session_id}", row=1))
+    proposals = db.proposals(session_id)[:25]
+    if proposals:
+        tz = ZoneInfo(DEFAULT_TZ)
+
+        def opts():
+            return [discord.SelectOption(
+                label=datetime.fromtimestamp(p["start_ts"], tz).strftime("%a %b %d, %I:%M %p ") + tz.key.split("/")[-1].replace("_", " "),
+                value=str(p["id"]), description=f"{p['votes']} vote(s)") for p in proposals]
+        v.add_item(discord.ui.Select(placeholder="🗳️ Vote for a proposed time (pick again to unvote)",
+                                     options=opts(), custom_id=f"{PREFIX}:vote:{session_id}", row=2))
+        v.add_item(discord.ui.Select(placeholder="✅ Organizer: accept a proposed time",
+                                     options=opts(), custom_id=f"{PREFIX}:accept:{session_id}", row=3))
     return v
+
+
+def can_manage(user, session) -> bool:
+    perms = getattr(user, "guild_permissions", None)
+    return user.id == session["creator_id"] or bool(perms and (perms.manage_events or perms.manage_guild))
+
+
+class ProposeModal(discord.ui.Modal, title="Propose a new start time"):
+    when = discord.ui.TextInput(label="New start time", placeholder="9pm, 21:30, or 12/10 8pm", max_length=40)
+    tz = discord.ui.TextInput(label="Your timezone", default=DEFAULT_TZ, max_length=40)
+
+    def __init__(self, session_id: int):
+        super().__init__()
+        self.session_id = session_id
+
+    async def on_submit(self, interaction: discord.Interaction):
+        session = db.get_session(self.session_id)
+        if not session or session["cancelled"]:
+            await interaction.response.send_message("This session is no longer active.", ephemeral=True)
+            return
+        try:
+            dt = parse_when(self.when.value, self.tz.value.strip() or DEFAULT_TZ, session["start_ts"])
+        except ZoneInfoNotFoundError:
+            await interaction.response.send_message(
+                f"Unknown timezone `{self.tz.value}`. Use a name like `America/Chicago`.", ephemeral=True)
+            return
+        except ValueError as err:
+            await interaction.response.send_message(str(err), ephemeral=True)
+            return
+        if int(dt.timestamp()) == session["start_ts"]:
+            await interaction.response.send_message("That's already the start time.", ephemeral=True)
+            return
+        db.propose(session["id"], interaction.user.id, int(dt.timestamp()))
+        await interaction.response.edit_message(embed=render_embed(session), view=signup_view(session))
 
 
 async def sync_icons(client: discord.Client):
@@ -250,6 +309,29 @@ class MPlusBot(discord.Client):
             db.signup(session["id"], interaction.user.id, SPECS[spec][1], spec)
         elif action == "tentative":
             db.signup(session["id"], interaction.user.id, action)
+        elif action == "propose":
+            await interaction.response.send_modal(ProposeModal(session["id"]))
+            return
+        elif action in ("vote", "accept"):
+            p = db.get_proposal(int(interaction.data["values"][0]))
+            if not p or p["session_id"] != session["id"]:
+                await interaction.response.send_message("That proposal is gone.", ephemeral=True)
+                return
+            if action == "vote":
+                db.toggle_vote(p["id"], interaction.user.id)
+            else:
+                if not can_manage(interaction.user, session):
+                    await interaction.response.send_message(
+                        "Only the organizer or an officer can accept a time. Use the vote menu instead.",
+                        ephemeral=True)
+                    return
+                db.reschedule(session["id"], p["start_ts"])
+                session = db.get_session(session["id"])
+                await interaction.response.edit_message(embed=render_embed(session), view=signup_view(session))
+                mentions = " ".join(f"<@{r['user_id']}>" for r in db.signups(session["id"]))
+                await interaction.followup.send(
+                    f"🕒 **{session['title']}** moved to <t:{p['start_ts']}:F> (<t:{p['start_ts']}:R>). {mentions}")
+                return
         # re-sending the view resets the dropdown so the next person sees the placeholder
         await interaction.response.edit_message(embed=render_embed(session), view=signup_view(session))
 
@@ -344,8 +426,7 @@ async def cancel(interaction: discord.Interaction, session_id: int):
     if not s or s["guild_id"] != interaction.guild_id:
         await interaction.response.send_message("No such session.", ephemeral=True)
         return
-    perms = interaction.user.guild_permissions
-    if interaction.user.id != s["creator_id"] and not (perms.manage_events or perms.manage_guild):
+    if not can_manage(interaction.user, s):
         await interaction.response.send_message("Only the creator or an officer can cancel this.", ephemeral=True)
         return
     db.cancel(session_id)
@@ -358,6 +439,40 @@ async def cancel(interaction: discord.Interaction, session_id: int):
         pass
     mentions = " ".join(f"<@{r['user_id']}>" for r in db.signups(session_id))
     await interaction.response.send_message(f"❌ **{s['title']}** was cancelled. {mentions}")
+
+
+@mplus.command(name="reschedule", description="Change a session's start time directly")
+@app_commands.describe(session_id="Session number (shown in the post footer or /mplus list)",
+                       when="New time, e.g. '9pm' (same day) or '12/11 20:00'",
+                       timezone=f"Timezone of the time you typed (default {DEFAULT_TZ})")
+@app_commands.autocomplete(timezone=tz_autocomplete)
+async def reschedule(interaction: discord.Interaction, session_id: int, when: str, timezone: str | None = None):
+    s = db.get_session(session_id)
+    if not s or s["guild_id"] != interaction.guild_id or s["cancelled"]:
+        await interaction.response.send_message("No such active session.", ephemeral=True)
+        return
+    if not can_manage(interaction.user, s):
+        await interaction.response.send_message("Only the creator or an officer can reschedule this.", ephemeral=True)
+        return
+    try:
+        dt = parse_when(when, timezone or DEFAULT_TZ, s["start_ts"])
+    except ZoneInfoNotFoundError:
+        await interaction.response.send_message(f"Unknown timezone `{timezone}`.", ephemeral=True)
+        return
+    except ValueError as err:
+        await interaction.response.send_message(str(err), ephemeral=True)
+        return
+    ts = int(dt.timestamp())
+    db.reschedule(session_id, ts)
+    s = db.get_session(session_id)
+    try:
+        channel = bot.get_channel(s["channel_id"]) or await bot.fetch_channel(s["channel_id"])
+        msg = await channel.fetch_message(s["message_id"])
+        await msg.edit(embed=render_embed(s), view=signup_view(s))
+    except discord.HTTPException:
+        pass
+    mentions = " ".join(f"<@{r['user_id']}>" for r in db.signups(session_id))
+    await interaction.response.send_message(f"🕒 **{s['title']}** moved to <t:{ts}:F> (<t:{ts}:R>). {mentions}")
 
 
 @tasks.loop(minutes=1)

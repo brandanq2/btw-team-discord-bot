@@ -21,6 +21,18 @@ CREATE TABLE IF NOT EXISTS sessions (
     reminded    INTEGER NOT NULL DEFAULT 0,
     cancelled   INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS proposals (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id  INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    user_id     INTEGER NOT NULL,
+    start_ts    INTEGER NOT NULL,
+    UNIQUE (session_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS proposal_votes (
+    proposal_id INTEGER NOT NULL REFERENCES proposals(id) ON DELETE CASCADE,
+    user_id     INTEGER NOT NULL,
+    PRIMARY KEY (proposal_id, user_id)
+);
 CREATE TABLE IF NOT EXISTS signups (
     session_id  INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     user_id     INTEGER NOT NULL,
@@ -101,6 +113,45 @@ class DB:
     def mark_reminded(self, session_id):
         with self._conn() as c:
             c.execute("UPDATE sessions SET reminded = 1 WHERE id = ?", (session_id,))
+
+    def reschedule(self, session_id, start_ts):
+        """Move a session; clears proposals and re-arms the reminder."""
+        with self._conn() as c:
+            c.execute("UPDATE sessions SET start_ts = ?, reminded = 0 WHERE id = ?", (start_ts, session_id))
+            c.execute("DELETE FROM proposals WHERE session_id = ?", (session_id,))
+
+    # ---- time proposals -------------------------------------------------
+    def propose(self, session_id, user_id, start_ts) -> int:
+        """One proposal per person per session; a new one replaces their old one (and its votes)."""
+        with self._conn() as c:
+            c.execute("DELETE FROM proposals WHERE session_id = ? AND user_id = ?", (session_id, user_id))
+            pid = c.execute("INSERT INTO proposals (session_id, user_id, start_ts) VALUES (?, ?, ?)",
+                            (session_id, user_id, start_ts)).lastrowid
+            c.execute("INSERT INTO proposal_votes (proposal_id, user_id) VALUES (?, ?)", (pid, user_id))
+            return pid
+
+    def proposals(self, session_id):
+        """Proposals with vote counts, most votes first."""
+        with self._conn() as c:
+            return c.execute(
+                "SELECT p.*, COUNT(v.user_id) AS votes FROM proposals p"
+                " LEFT JOIN proposal_votes v ON v.proposal_id = p.id"
+                " WHERE p.session_id = ? GROUP BY p.id ORDER BY votes DESC, p.start_ts",
+                (session_id,),
+            ).fetchall()
+
+    def get_proposal(self, proposal_id):
+        with self._conn() as c:
+            return c.execute("SELECT * FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
+
+    def toggle_vote(self, proposal_id, user_id) -> bool:
+        """Returns True if the vote was added, False if it was removed."""
+        with self._conn() as c:
+            if c.execute("DELETE FROM proposal_votes WHERE proposal_id = ? AND user_id = ?",
+                         (proposal_id, user_id)).rowcount:
+                return False
+            c.execute("INSERT INTO proposal_votes (proposal_id, user_id) VALUES (?, ?)", (proposal_id, user_id))
+            return True
 
     # ---- signups --------------------------------------------------------
     def signup(self, session_id, user_id, role, spec=None):
