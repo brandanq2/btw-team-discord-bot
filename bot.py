@@ -10,6 +10,7 @@ Signups are sorted into 5-player groups (1 tank, 1 healer, 3 DPS) by signup orde
 """
 import math
 import os
+import time
 from pathlib import Path
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -446,8 +447,65 @@ async def list_sessions(interaction: discord.Interaction):
     await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
 
+async def session_autocomplete(interaction: discord.Interaction, current: str):
+    """Lets people pick a session by name instead of remembering its number."""
+    out = []
+    for s in db.upcoming(interaction.guild_id):
+        when = datetime.fromtimestamp(s["start_ts"], ZoneInfo(DEFAULT_TZ)).strftime("%a %b %d %I:%M %p")
+        name = f"#{s['id']} {s['title']} · {when}"[:100]
+        if current.lower() in name.lower():
+            out.append(app_commands.Choice(name=name, value=s["id"]))
+    return out[:25]
+
+
+BUMP_COOLDOWN = 5 * 60
+last_bump: dict[int, float] = {}
+
+
+@mplus.command(name="bump", description="Re-post a signup at the bottom of this channel so it isn't buried")
+@app_commands.describe(session_id="Which session (leave empty for the next one posted in this channel)")
+@app_commands.autocomplete(session_id=session_autocomplete)
+async def bump(interaction: discord.Interaction, session_id: int | None = None):
+    if session_id is None:
+        here = [s for s in db.upcoming(interaction.guild_id) if s["channel_id"] == interaction.channel_id]
+        if not here:
+            await interaction.response.send_message(
+                "No upcoming session was posted in this channel. Pick one in the `session_id` option.", ephemeral=True)
+            return
+        s = here[0]
+    else:
+        s = db.get_session(session_id)
+    if not s or s["guild_id"] != interaction.guild_id or s["cancelled"]:
+        await interaction.response.send_message("No such active session.", ephemeral=True)
+        return
+    wait = int(last_bump.get(s["id"], 0) + BUMP_COOLDOWN - time.time())
+    if wait > 0:
+        await interaction.response.send_message(
+            f"That signup was just bumped. Try again in {wait // 60 + 1} min.", ephemeral=True)
+        return
+    last_bump[s["id"]] = time.time()
+
+    old_channel, old_message = s["channel_id"], s["message_id"]
+    # Reply to the command (works even without channel access), then retire the old post.
+    await interaction.response.send_message(
+        f"📣 Bump! Still looking for players. Sign up below, <t:{s['start_ts']}:R>.",
+        embed=render_embed(s), view=signup_view(s))
+    new = await interaction.original_response()
+    db.move_message(s["id"], interaction.channel_id, new.id)
+    if old_message:
+        old = bot.get_partial_messageable(old_channel).get_partial_message(old_message)
+        try:
+            await old.delete()
+        except discord.HTTPException:
+            try:  # can't delete (no access)? at least point people to the new post
+                await old.edit(content=f"⬇️ This signup moved: {new.jump_url}", embed=None, view=None)
+            except discord.HTTPException:
+                pass
+
+
 @mplus.command(name="cancel", description="Cancel a session")
 @app_commands.describe(session_id="Session number (shown in the post footer or /mplus list)")
+@app_commands.autocomplete(session_id=session_autocomplete)
 async def cancel(interaction: discord.Interaction, session_id: int):
     s = db.get_session(session_id)
     if not s or s["guild_id"] != interaction.guild_id:
@@ -472,7 +530,7 @@ async def cancel(interaction: discord.Interaction, session_id: int):
 @app_commands.describe(session_id="Session number (shown in the post footer or /mplus list)",
                        when="New time, e.g. '9pm' (same day) or '12/11 20:00'",
                        timezone=f"Timezone of the time you typed (default {DEFAULT_TZ})")
-@app_commands.autocomplete(timezone=tz_autocomplete)
+@app_commands.autocomplete(timezone=tz_autocomplete, session_id=session_autocomplete)
 async def reschedule(interaction: discord.Interaction, session_id: int, when: str, timezone: str | None = None):
     s = db.get_session(session_id)
     if not s or s["guild_id"] != interaction.guild_id or s["cancelled"]:

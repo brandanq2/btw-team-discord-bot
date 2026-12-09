@@ -84,6 +84,11 @@ class DB:
             )
             return cur.lastrowid
 
+    def move_message(self, session_id, channel_id, message_id):
+        with self._conn() as c:
+            c.execute("UPDATE sessions SET channel_id = ?, message_id = ? WHERE id = ?",
+                      (channel_id, message_id, session_id))
+
     def set_message(self, session_id, message_id):
         with self._conn() as c:
             c.execute("UPDATE sessions SET message_id = ? WHERE id = ?", (message_id, session_id))

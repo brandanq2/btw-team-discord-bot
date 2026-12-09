@@ -7,12 +7,15 @@ A Discord bot for organizing Mythic+ play sessions. Post a session, players pick
 |---|---|
 | `/mplus create title when [keys] [notes] [timezone] [limit_specs]` | Posts a signup with a spec dropdown plus Tentative / Withdraw buttons. With `limit_specs: True`, you first get a private checklist to choose which specs may sign up |
 | `/mplus reschedule session_id when [timezone]` | Organizer/officer: move a session directly and ping everyone signed up |
+| `/mplus bump [session_id]` | Re-posts a signup at the bottom of the channel, with signups kept, and deletes the old post. With no session given, it bumps the next one posted in that channel. Each session can be bumped once every 5 minutes |
 | `/mplus list` | Upcoming sessions with links (only you see it) |
 | `/mplus cancel session_id` | Cancels and pings signups (creator or anyone with Manage Events) |
 
 **Full team ping:** when a group fills all 5 slots, the bot posts in the channel and tags those 5 players. Each group is announced once. If someone withdraws and the spot gets refilled, it's announced again.
 
 **Proposing a new time:** anyone can click **🕒 Propose time** on a post and enter a time, e.g. `9pm`, which means 9pm on the session's day, and their timezone. Proposals show on the post with vote counts. Players vote from the 🗳️ menu (pick again to remove a vote). The organizer or an officer accepts one from the ✅ menu, which moves the session, clears the proposals, resets the reminder and pings everyone signed up.
+
+Commands that take a `session_id` show a picker as you type, so you don't need to remember the number.
 
 `when` accepts `2026-12-10 20:00`, `12/10 8pm`, or `20:30` (next occurrence). The post shows the time in each viewer's own local timezone.
 
