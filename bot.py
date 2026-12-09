@@ -447,10 +447,18 @@ async def list_sessions(interaction: discord.Interaction):
     await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
 
-async def session_autocomplete(interaction: discord.Interaction, current: str):
+def is_filled(session) -> bool:
+    """True when every group has all 5 slots taken (so there's nobody left to recruit)."""
+    groups, _ = build_groups(db.signups(session["id"]))
+    return all(g["tank"] and g["healer"] and all(g["dps"]) for g in groups)
+
+
+def session_choices(interaction: discord.Interaction, current: str, only_open: bool = False):
     """Lets people pick a session by name instead of remembering its number."""
     out = []
     for s in db.upcoming(interaction.guild_id):
+        if only_open and is_filled(s):
+            continue
         when = datetime.fromtimestamp(s["start_ts"], ZoneInfo(DEFAULT_TZ)).strftime("%a %b %d %I:%M %p")
         name = f"#{s['id']} {s['title']} · {when}"[:100]
         if current.lower() in name.lower():
@@ -458,25 +466,39 @@ async def session_autocomplete(interaction: discord.Interaction, current: str):
     return out[:25]
 
 
+async def session_autocomplete(interaction: discord.Interaction, current: str):
+    return session_choices(interaction, current)
+
+
+async def open_session_autocomplete(interaction: discord.Interaction, current: str):
+    return session_choices(interaction, current, only_open=True)
+
+
 BUMP_COOLDOWN = 5 * 60
 last_bump: dict[int, float] = {}
 
 
 @mplus.command(name="bump", description="Re-post a signup at the bottom of this channel so it isn't buried")
-@app_commands.describe(session_id="Which session (leave empty for the next one posted in this channel)")
-@app_commands.autocomplete(session_id=session_autocomplete)
+@app_commands.describe(session_id="Which session (leave empty for the next one in this channel that still needs players)")
+@app_commands.autocomplete(session_id=open_session_autocomplete)
 async def bump(interaction: discord.Interaction, session_id: int | None = None):
     if session_id is None:
-        here = [s for s in db.upcoming(interaction.guild_id) if s["channel_id"] == interaction.channel_id]
+        here = [s for s in db.upcoming(interaction.guild_id)
+                if s["channel_id"] == interaction.channel_id and not is_filled(s)]
         if not here:
             await interaction.response.send_message(
-                "No upcoming session was posted in this channel. Pick one in the `session_id` option.", ephemeral=True)
+                "No session in this channel needs players right now. They're all full, or none are posted here.",
+                ephemeral=True)
             return
         s = here[0]
     else:
         s = db.get_session(session_id)
     if not s or s["guild_id"] != interaction.guild_id or s["cancelled"]:
         await interaction.response.send_message("No such active session.", ephemeral=True)
+        return
+    if is_filled(s):
+        await interaction.response.send_message(
+            f"**{s['title']}** is already full, so there's no need to bump it. 🎉", ephemeral=True)
         return
     wait = int(last_bump.get(s["id"], 0) + BUMP_COOLDOWN - time.time())
     if wait > 0:
