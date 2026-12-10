@@ -146,14 +146,15 @@ class DB:
             return pid
 
     def proposals(self, session_id):
-        """Proposals with yes/no counts (and who said no), best first."""
+        """Proposals in the order they were made, with yes/no counts and who voted what."""
         with self._conn() as c:
             return c.execute(
                 "SELECT p.*,"
                 " COALESCE(SUM(v.vote = 1), 0) AS yes, COALESCE(SUM(v.vote = -1), 0) AS no,"
+                " GROUP_CONCAT(CASE WHEN v.vote = 1 THEN v.user_id END) AS yes_users,"
                 " GROUP_CONCAT(CASE WHEN v.vote = -1 THEN v.user_id END) AS no_users"
                 " FROM proposals p LEFT JOIN proposal_votes v ON v.proposal_id = p.id"
-                " WHERE p.session_id = ? GROUP BY p.id ORDER BY yes - no DESC, p.start_ts",
+                " WHERE p.session_id = ? GROUP BY p.id ORDER BY p.id",
                 (session_id,),
             ).fetchall()
 

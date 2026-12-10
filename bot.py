@@ -186,14 +186,17 @@ def render_embed(session) -> discord.Embed:
             value=", ".join(f"<@{u}>" for u, _ in by_role["tentative"]),
             inline=False,
         )
-    proposals = db.proposals(session["id"])
+    proposals = db.proposals(session["id"])[:MAX_PROPOSALS]
     if proposals:
+        def who(users):
+            return " ".join(f"<@{u}>" for u in users.split(",")) if users else "nobody yet"
         e.add_field(
-            name="🕒 Proposed times · vote below",
-            value="\n".join(
-                f"<t:{p['start_ts']}:f> (<t:{p['start_ts']}:R>) · 👍 {p['yes']} · 👎 {p['no']}"
-                + (" (" + " ".join(f"<@{u}>" for u in p["no_users"].split(",")) + ")" if p["no_users"] else "")
-                + f" · by <@{p['user_id']}>" for p in proposals[:10]),
+            name="🕒 Proposed times · vote with the buttons below",
+            value="\n\n".join(
+                f"**{LETTERS[i]}** · <t:{p['start_ts']}:f> (<t:{p['start_ts']}:R>) · proposed by <@{p['user_id']}>\n"
+                f"👍 Works ({p['yes']}): {who(p['yes_users'])}\n"
+                f"👎 Can't ({p['no']}): {who(p['no_users'])}"
+                for i, p in enumerate(proposals)),
             inline=False,
         )
     counts = " · ".join(f"{ROLE_EMOJI[r]} {len(by_role[r])}" for r in ("tank", "healer", "dps"))
@@ -224,26 +227,22 @@ def signup_view(session) -> discord.ui.View:
                                  custom_id=f"{PREFIX}:withdraw:{session_id}", row=1))
     v.add_item(discord.ui.Button(label="Propose time", style=discord.ButtonStyle.secondary, emoji="🕒",
                                  custom_id=f"{PREFIX}:propose:{session_id}", row=1))
-    proposals = db.proposals(session_id)[:12]  # two options each, Discord allows 25 per menu
+    proposals = db.proposals(session_id)[:MAX_PROPOSALS]
+    for i, p in enumerate(proposals):
+        row = 2 + i // 2  # two proposals (four buttons) per row: rows 2 and 3
+        v.add_item(discord.ui.Button(label=f"{LETTERS[i]} · {p['yes']}", emoji="👍", style=discord.ButtonStyle.success,
+                                     custom_id=f"{PREFIX}:pvote:{session_id}:y:{p['id']}", row=row))
+        v.add_item(discord.ui.Button(label=f"{LETTERS[i]} · {p['no']}", emoji="👎", style=discord.ButtonStyle.danger,
+                                     custom_id=f"{PREFIX}:pvote:{session_id}:n:{p['id']}", row=row))
     if proposals:
-        tz = ZoneInfo(DEFAULT_TZ)
-
-        def label(p):
-            return (datetime.fromtimestamp(p["start_ts"], tz).strftime("%a %b %d, %I:%M %p ")
-                    + tz.key.split("/")[-1].replace("_", " "))
-
-        def opts(choices):
-            return [discord.SelectOption(label=f"{text} {label(p)}", value=f"{code}:{p['id']}", emoji=emoji,
-                                         description=f"👍 {p['yes']} · 👎 {p['no']}")
-                    for p in proposals for code, emoji, text in choices]
-        v.add_item(discord.ui.Select(
-            placeholder="🗳️ Vote on a proposed time (pick the same again to clear)",
-            options=opts([("y", "👍", "Works:"), ("n", "👎", "Can't:")]),
-            custom_id=f"{PREFIX}:vote:{session_id}", row=2))
-        v.add_item(discord.ui.Select(
-            placeholder="Organizer: accept or decline a proposed time",
-            options=opts([("a", "✅", "Accept:"), ("d", "❌", "Decline:")]),
-            custom_id=f"{PREFIX}:accept:{session_id}", row=3))
+        options = []
+        for i, p in enumerate(proposals):
+            options.append(discord.SelectOption(label=f"Accept {LETTERS[i]}", value=f"a:{p['id']}", emoji="✅",
+                                                description=f"Move the session to time {LETTERS[i]}"))
+            options.append(discord.SelectOption(label=f"Decline {LETTERS[i]}", value=f"d:{p['id']}", emoji="❌",
+                                                description=f"Remove time {LETTERS[i]} (organizer or its proposer)"))
+        v.add_item(discord.ui.Select(placeholder="Organizer: accept or decline a proposed time",
+                                     options=options, custom_id=f"{PREFIX}:accept:{session_id}", row=4))
     return v
 
 
@@ -270,6 +269,8 @@ async def repost(interaction: discord.Interaction, session, content: str):
                 pass
 
 
+MAX_PROPOSALS = 4  # what fits as vote buttons on one post
+LETTERS = "ABCD"
 PROPOSAL_PING_COOLDOWN = 5 * 60
 last_proposal_ping: dict[int, float] = {}
 
@@ -298,6 +299,12 @@ class ProposeModal(discord.ui.Modal, title="Propose a new start time"):
             return
         if int(dt.timestamp()) == session["start_ts"]:
             await interaction.response.send_message("That's already the start time.", ephemeral=True)
+            return
+        others = [p for p in db.proposals(session["id"]) if p["user_id"] != interaction.user.id]
+        if len(others) >= MAX_PROPOSALS:
+            await interaction.response.send_message(
+                f"There are already {MAX_PROPOSALS} proposed times. Vote on those, or ask the organizer to"
+                " decline one first.", ephemeral=True)
             return
         ts = int(dt.timestamp())
         db.propose(session["id"], interaction.user.id, ts)
@@ -365,7 +372,8 @@ class MPlusBot(discord.Client):
         cid = (interaction.data or {}).get("custom_id", "")
         if not cid.startswith(PREFIX + ":"):
             return
-        _, action, sid = cid.split(":")
+        parts = cid.split(":")  # mplus:<action>:<session>[:<extra>...]
+        action, sid, extra = parts[1], parts[2], parts[3:]
         session = db.get_session(int(sid))
         if not session or session["cancelled"]:
             await interaction.response.send_message("This session is no longer active.", ephemeral=True)
@@ -383,6 +391,12 @@ class MPlusBot(discord.Client):
         elif action == "propose":
             await interaction.response.send_modal(ProposeModal(session["id"]))
             return
+        elif action == "pvote":  # 👍 / 👎 button: extra = [y|n, proposal id]
+            p = db.get_proposal(int(extra[1]))
+            if not p or p["session_id"] != session["id"]:
+                await interaction.response.send_message("That proposal is gone.", ephemeral=True)
+                return
+            db.set_vote(p["id"], interaction.user.id, 1 if extra[0] == "y" else -1)
         elif action in ("vote", "accept"):
             value = interaction.data["values"][0]
             # values look like "y:12"; posts made before decline existed send a bare "12"
