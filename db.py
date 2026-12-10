@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS proposals (
 CREATE TABLE IF NOT EXISTS proposal_votes (
     proposal_id INTEGER NOT NULL REFERENCES proposals(id) ON DELETE CASCADE,
     user_id     INTEGER NOT NULL,
+    vote        INTEGER NOT NULL DEFAULT 1,  -- 1 = works for me, -1 = can't make it
     PRIMARY KEY (proposal_id, user_id)
 );
 CREATE TABLE IF NOT EXISTS signups (
@@ -57,6 +58,8 @@ class DB:
             cols = {r["name"] for r in c.execute("PRAGMA table_info(sessions)")}
             if "allowed_specs" not in cols:
                 c.execute("ALTER TABLE sessions ADD COLUMN allowed_specs TEXT")
+            if "vote" not in {r["name"] for r in c.execute("PRAGMA table_info(proposal_votes)")}:
+                c.execute("ALTER TABLE proposal_votes ADD COLUMN vote INTEGER NOT NULL DEFAULT 1")
             if "full_announced" not in cols:
                 c.execute("ALTER TABLE sessions ADD COLUMN full_announced INTEGER NOT NULL DEFAULT 0")
 
@@ -143,27 +146,38 @@ class DB:
             return pid
 
     def proposals(self, session_id):
-        """Proposals with vote counts, most votes first."""
+        """Proposals with yes/no counts (and who said no), best first."""
         with self._conn() as c:
             return c.execute(
-                "SELECT p.*, COUNT(v.user_id) AS votes FROM proposals p"
-                " LEFT JOIN proposal_votes v ON v.proposal_id = p.id"
-                " WHERE p.session_id = ? GROUP BY p.id ORDER BY votes DESC, p.start_ts",
+                "SELECT p.*,"
+                " COALESCE(SUM(v.vote = 1), 0) AS yes, COALESCE(SUM(v.vote = -1), 0) AS no,"
+                " GROUP_CONCAT(CASE WHEN v.vote = -1 THEN v.user_id END) AS no_users"
+                " FROM proposals p LEFT JOIN proposal_votes v ON v.proposal_id = p.id"
+                " WHERE p.session_id = ? GROUP BY p.id ORDER BY yes - no DESC, p.start_ts",
                 (session_id,),
             ).fetchall()
+
+    def delete_proposal(self, proposal_id):
+        with self._conn() as c:
+            c.execute("DELETE FROM proposals WHERE id = ?", (proposal_id,))
 
     def get_proposal(self, proposal_id):
         with self._conn() as c:
             return c.execute("SELECT * FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
 
-    def toggle_vote(self, proposal_id, user_id) -> bool:
-        """Returns True if the vote was added, False if it was removed."""
+    def set_vote(self, proposal_id, user_id, vote) -> str:
+        """vote 1 (works) or -1 (can't). Picking the same vote again clears it.
+        Returns 'set' or 'cleared'."""
         with self._conn() as c:
-            if c.execute("DELETE FROM proposal_votes WHERE proposal_id = ? AND user_id = ?",
-                         (proposal_id, user_id)).rowcount:
-                return False
-            c.execute("INSERT INTO proposal_votes (proposal_id, user_id) VALUES (?, ?)", (proposal_id, user_id))
-            return True
+            row = c.execute("SELECT vote FROM proposal_votes WHERE proposal_id = ? AND user_id = ?",
+                            (proposal_id, user_id)).fetchone()
+            if row and row["vote"] == vote:
+                c.execute("DELETE FROM proposal_votes WHERE proposal_id = ? AND user_id = ?", (proposal_id, user_id))
+                return "cleared"
+            c.execute("INSERT INTO proposal_votes (proposal_id, user_id, vote) VALUES (?, ?, ?)"
+                      " ON CONFLICT(proposal_id, user_id) DO UPDATE SET vote = excluded.vote",
+                      (proposal_id, user_id, vote))
+            return "set"
 
     # ---- signups --------------------------------------------------------
     def signup(self, session_id, user_id, role, spec=None):

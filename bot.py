@@ -191,8 +191,9 @@ def render_embed(session) -> discord.Embed:
         e.add_field(
             name="🕒 Proposed times · vote below",
             value="\n".join(
-                f"<t:{p['start_ts']}:f> (<t:{p['start_ts']}:R>) · {p['votes']} vote{'s' if p['votes'] != 1 else ''}"
-                f" · by <@{p['user_id']}>" for p in proposals[:10]),
+                f"<t:{p['start_ts']}:f> (<t:{p['start_ts']}:R>) · 👍 {p['yes']} · 👎 {p['no']}"
+                + (" (" + " ".join(f"<@{u}>" for u in p["no_users"].split(",")) + ")" if p["no_users"] else "")
+                + f" · by <@{p['user_id']}>" for p in proposals[:10]),
             inline=False,
         )
     counts = " · ".join(f"{ROLE_EMOJI[r]} {len(by_role[r])}" for r in ("tank", "healer", "dps"))
@@ -223,18 +224,26 @@ def signup_view(session) -> discord.ui.View:
                                  custom_id=f"{PREFIX}:withdraw:{session_id}", row=1))
     v.add_item(discord.ui.Button(label="Propose time", style=discord.ButtonStyle.secondary, emoji="🕒",
                                  custom_id=f"{PREFIX}:propose:{session_id}", row=1))
-    proposals = db.proposals(session_id)[:25]
+    proposals = db.proposals(session_id)[:12]  # two options each, Discord allows 25 per menu
     if proposals:
         tz = ZoneInfo(DEFAULT_TZ)
 
-        def opts():
-            return [discord.SelectOption(
-                label=datetime.fromtimestamp(p["start_ts"], tz).strftime("%a %b %d, %I:%M %p ") + tz.key.split("/")[-1].replace("_", " "),
-                value=str(p["id"]), description=f"{p['votes']} vote(s)") for p in proposals]
-        v.add_item(discord.ui.Select(placeholder="🗳️ Vote for a proposed time (pick again to unvote)",
-                                     options=opts(), custom_id=f"{PREFIX}:vote:{session_id}", row=2))
-        v.add_item(discord.ui.Select(placeholder="✅ Organizer: accept a proposed time",
-                                     options=opts(), custom_id=f"{PREFIX}:accept:{session_id}", row=3))
+        def label(p):
+            return (datetime.fromtimestamp(p["start_ts"], tz).strftime("%a %b %d, %I:%M %p ")
+                    + tz.key.split("/")[-1].replace("_", " "))
+
+        def opts(choices):
+            return [discord.SelectOption(label=f"{text} {label(p)}", value=f"{code}:{p['id']}", emoji=emoji,
+                                         description=f"👍 {p['yes']} · 👎 {p['no']}")
+                    for p in proposals for code, emoji, text in choices]
+        v.add_item(discord.ui.Select(
+            placeholder="🗳️ Vote on a proposed time (pick the same again to clear)",
+            options=opts([("y", "👍", "Works:"), ("n", "👎", "Can't:")]),
+            custom_id=f"{PREFIX}:vote:{session_id}", row=2))
+        v.add_item(discord.ui.Select(
+            placeholder="Organizer: accept or decline a proposed time",
+            options=opts([("a", "✅", "Accept:"), ("d", "❌", "Decline:")]),
+            custom_id=f"{PREFIX}:accept:{session_id}", row=3))
     return v
 
 
@@ -375,12 +384,28 @@ class MPlusBot(discord.Client):
             await interaction.response.send_modal(ProposeModal(session["id"]))
             return
         elif action in ("vote", "accept"):
-            p = db.get_proposal(int(interaction.data["values"][0]))
+            value = interaction.data["values"][0]
+            # values look like "y:12"; posts made before decline existed send a bare "12"
+            code, pid = value.split(":") if ":" in value else ("y" if action == "vote" else "a", value)
+            p = db.get_proposal(int(pid))
             if not p or p["session_id"] != session["id"]:
                 await interaction.response.send_message("That proposal is gone.", ephemeral=True)
                 return
             if action == "vote":
-                db.toggle_vote(p["id"], interaction.user.id)
+                db.set_vote(p["id"], interaction.user.id, 1 if code == "y" else -1)
+            elif code == "d":
+                if not (can_manage(interaction.user, session) or interaction.user.id == p["user_id"]):
+                    await interaction.response.send_message(
+                        "Only the organizer, an officer, or whoever proposed it can decline a time."
+                        " Vote 👎 in the vote menu instead.", ephemeral=True)
+                    return
+                db.delete_proposal(p["id"])
+                await interaction.response.edit_message(embed=render_embed(session), view=signup_view(session))
+                if interaction.user.id != p["user_id"]:
+                    await interaction.followup.send(
+                        f"❌ {interaction.user.mention} declined <@{p['user_id']}>'s proposed time "
+                        f"(<t:{p['start_ts']}:f>). **{session['title']}** stays at <t:{session['start_ts']}:F>.")
+                return
             else:
                 if not can_manage(interaction.user, session):
                     await interaction.response.send_message(
