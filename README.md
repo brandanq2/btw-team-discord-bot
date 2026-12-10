@@ -13,7 +13,7 @@ A Discord bot for organizing Mythic+ play sessions. Post a session, players pick
 
 **Full team ping:** when a group fills all 5 slots, the bot posts in the channel and tags those 5 players. Each group is announced once. If someone withdraws and the spot gets refilled, it's announced again.
 
-**Proposing a new time:** anyone can click **🕒 Propose time** on a post and enter a time, e.g. `9pm`, which means 9pm on the session's day, and their timezone. Proposals show on the post with vote counts. Players vote from the 🗳️ menu (pick again to remove a vote). The organizer or an officer accepts one from the ✅ menu, which moves the session, clears the proposals, resets the reminder and pings everyone signed up.
+**Proposing a new time:** anyone can click **🕒 Propose time** on a post and enter a time, e.g. `9pm`, which means 9pm on the session's day, and their timezone. The bot re-posts the signup at the bottom of the channel and pings everyone signed up so they can vote. It does this at most once every 5 minutes per session; later proposals within that window are added quietly. Proposals show on the post with vote counts. Players vote from the 🗳️ menu (pick again to remove a vote). The organizer or an officer accepts one from the ✅ menu, which moves the session, clears the proposals, resets the reminder and pings everyone signed up.
 
 Commands that take a `session_id` show a picker as you type, so you don't need to remember the number.
 

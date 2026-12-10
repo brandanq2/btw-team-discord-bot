@@ -243,6 +243,28 @@ def can_manage(user, session) -> bool:
     return user.id == session["creator_id"] or bool(perms and (perms.manage_events or perms.manage_guild))
 
 
+async def repost(interaction: discord.Interaction, session, content: str):
+    """Post the signup fresh at the bottom of the channel (as the interaction's reply, which works
+    even without channel access) and retire the old post."""
+    old_channel, old_message = session["channel_id"], session["message_id"]
+    await interaction.response.send_message(content, embed=render_embed(session), view=signup_view(session))
+    new = await interaction.original_response()
+    db.move_message(session["id"], interaction.channel_id, new.id)
+    if old_message and old_message != new.id:
+        old = bot.get_partial_messageable(old_channel).get_partial_message(old_message)
+        try:
+            await old.delete()
+        except discord.HTTPException:
+            try:  # can't delete (no access)? at least point people to the new post
+                await old.edit(content=f"⬇️ This signup moved: {new.jump_url}", embed=None, view=None)
+            except discord.HTTPException:
+                pass
+
+
+PROPOSAL_PING_COOLDOWN = 5 * 60
+last_proposal_ping: dict[int, float] = {}
+
+
 class ProposeModal(discord.ui.Modal, title="Propose a new start time"):
     when = discord.ui.TextInput(label="New start time", placeholder="9pm, 21:30, or 12/10 8pm", max_length=40)
     tz = discord.ui.TextInput(label="Your timezone", default=DEFAULT_TZ, max_length=40)
@@ -268,8 +290,22 @@ class ProposeModal(discord.ui.Modal, title="Propose a new start time"):
         if int(dt.timestamp()) == session["start_ts"]:
             await interaction.response.send_message("That's already the start time.", ephemeral=True)
             return
-        db.propose(session["id"], interaction.user.id, int(dt.timestamp()))
-        await interaction.response.edit_message(embed=render_embed(session), view=signup_view(session))
+        ts = int(dt.timestamp())
+        db.propose(session["id"], interaction.user.id, ts)
+
+        # Re-post at the bottom and ping everyone signed up, at most once per cooldown per session.
+        if time.time() - last_proposal_ping.get(session["id"], 0) < PROPOSAL_PING_COOLDOWN:
+            await interaction.response.edit_message(embed=render_embed(session), view=signup_view(session))
+            await interaction.followup.send(
+                "Added your proposal to the post. Players were pinged about a proposal a few minutes ago,"
+                " so no new ping this time.", ephemeral=True)
+            return
+        last_proposal_ping[session["id"]] = time.time()
+        mentions = " ".join(f"<@{r['user_id']}>" for r in db.signups(session["id"])
+                            if r["user_id"] != interaction.user.id)
+        await repost(interaction, session,
+                     f"🕒 {interaction.user.mention} proposed a new time for **{session['title']}**: "
+                     f"<t:{ts}:F> (<t:{ts}:R>). Vote in the 🗳️ menu below! {mentions}".rstrip())
 
 
 async def sync_icons(client: discord.Client):
@@ -507,22 +543,7 @@ async def bump(interaction: discord.Interaction, session_id: int | None = None):
         return
     last_bump[s["id"]] = time.time()
 
-    old_channel, old_message = s["channel_id"], s["message_id"]
-    # Reply to the command (works even without channel access), then retire the old post.
-    await interaction.response.send_message(
-        f"📣 Bump! Still looking for players. Sign up below, <t:{s['start_ts']}:R>.",
-        embed=render_embed(s), view=signup_view(s))
-    new = await interaction.original_response()
-    db.move_message(s["id"], interaction.channel_id, new.id)
-    if old_message:
-        old = bot.get_partial_messageable(old_channel).get_partial_message(old_message)
-        try:
-            await old.delete()
-        except discord.HTTPException:
-            try:  # can't delete (no access)? at least point people to the new post
-                await old.edit(content=f"⬇️ This signup moved: {new.jump_url}", embed=None, view=None)
-            except discord.HTTPException:
-                pass
+    await repost(interaction, s, f"📣 Bump! Still looking for players. Sign up below, <t:{s['start_ts']}:R>.")
 
 
 @mplus.command(name="cancel", description="Cancel a session")
