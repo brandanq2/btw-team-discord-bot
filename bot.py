@@ -642,6 +642,47 @@ async def reschedule(interaction: discord.Interaction, session_id: int, when: st
     await interaction.response.send_message(f"🕒 **{s['title']}** moved to <t:{ts}:F> (<t:{ts}:R>). {mentions}")
 
 
+def missing_roles(g) -> list[str]:
+    need = []
+    if not g["tank"]:
+        need.append(f"{ROLE_EMOJI['tank']} 1 tank")
+    if not g["healer"]:
+        need.append(f"{ROLE_EMOJI['healer']} 1 healer")
+    open_dps = sum(1 for d in g["dps"] if not d)
+    if open_dps:
+        need.append(f"{ROLE_EMOJI['dps']} {open_dps} DPS")
+    return need
+
+
+def reminder_message(s, rows) -> str:
+    """Pre-start ping. Says plainly when a group is short and can't start yet."""
+    groups, by_role = build_groups(rows)
+    full = [g for g in groups if not missing_roles(g)]
+    when = f"<t:{s['start_ts']}:R>"
+    tag = lambda m: f"<@{m[0]}>"
+    lines = []
+    if full:
+        lines.append(f"⏰ **{s['title']}** starts {when}!")
+    else:
+        lines.append(f"⚠️ **{s['title']}** starts {when}, but **there's no full group yet, "
+                     f"so it can't go ahead** unless someone fills in.")
+    for i, g in enumerate(groups, 1):
+        members = " ".join(tag(m) for m in [g["tank"], g["healer"], *g["dps"]] if m)
+        need = missing_roles(g)
+        if need:
+            lines.append(f"🔴 **Group {i}** ({members}): can't start, still needs " + ", ".join(need) + ".")
+        else:
+            lines.append(f"✅ **Group {i}:** {members}")
+    if any(missing_roles(g) for g in groups):
+        fillers = [f"<@{u}>" for u, _ in by_role["tentative"]] + [f"<@{u}>" for u, _, _ in by_role["offmeta"]]
+        if fillers:
+            lines.append("❔ Can any of you fill in? " + " ".join(fillers))
+        lines.append("Organizer: try `/mplus bump` for more players, or `/mplus reschedule` / `/mplus cancel`.")
+    elif by_role["offmeta"]:
+        lines.append("**Off-meta (standby):** " + " ".join(f"<@{u}>" for u, _, _ in by_role["offmeta"]))
+    return "\n".join(lines)
+
+
 @tasks.loop(minutes=1)
 async def reminder_loop():
     for s in db.due_reminders(REMINDER_MINUTES * 60):
@@ -649,16 +690,9 @@ async def reminder_loop():
         rows = db.signups(s["id"])
         if not rows:
             continue
-        groups, by_role = build_groups(rows)
-        lines = []
-        for i, g in enumerate(groups, 1):
-            members = [g["tank"], g["healer"], *g["dps"]]
-            lines.append(f"**Group {i}:** " + " ".join(f"<@{m[0]}>" for m in members if m))
-        if by_role["offmeta"]:
-            lines.append("**Off-meta (standby):** " + " ".join(f"<@{u}>" for u, _, _ in by_role["offmeta"]))
         try:
             channel = bot.get_channel(s["channel_id"]) or await bot.fetch_channel(s["channel_id"])
-            await channel.send(f"⏰ **{s['title']}** starts <t:{s['start_ts']}:R>!\n" + "\n".join(lines))
+            await channel.send(reminder_message(s, rows))
         except discord.HTTPException as err:
             print(f"Reminder for session {s['id']} failed: {err}")
 
